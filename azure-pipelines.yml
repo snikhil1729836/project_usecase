@@ -1,0 +1,104 @@
+trigger:
+- main
+
+variables:
+  acrName: devopsacr9271
+  acrLoginServer: devopsacr9271.azurecr.io
+  imageRepository: reactapp
+  imageTag: $(Build.BuildId)
+
+stages:
+
+# Stage 1: Build - Install dependencies and build the React app
+- stage: Build
+  displayName: 'Build React Application'
+  jobs:
+  - job: BuildJob
+    displayName: 'Install & Build'
+    pool:
+      vmImage: 'ubuntu-latest'        # ✅added here
+    steps:
+    - task: NodeTool@0
+      displayName: 'Use Node.js 18'
+      inputs:
+        versionSpec: '18.x'
+
+    - script: npm install
+      displayName: 'npm install'
+
+    - script: npm run build
+      displayName: 'npm run build'
+
+    - task: PublishBuildArtifacts@1
+      displayName: 'Publish Build Artifacts'
+      inputs:
+        PathtoPublish: 'build'
+        ArtifactName: 'react-build'
+
+# Stage 2: Test - Run tests against the React app
+- stage: Test
+  displayName: 'Test React Application'
+  dependsOn: Build
+  jobs:
+  - job: TestJob
+    displayName: 'Run Tests'
+    pool:
+      vmImage: 'ubuntu-latest'        # ✅ added here
+    steps:
+    - task: NodeTool@0
+      displayName: 'Use Node.js 18'
+      inputs:
+        versionSpec: '18.x'
+
+    - script: npm install
+      displayName: 'npm install'
+
+    - script: CI=true npm test -- --watchAll=false --passWithNoTests
+      displayName: 'Run Unit Tests'
+
+# Stage 3: Push - Build Docker image and push to Azure Container Registry
+- stage: Push
+  displayName: 'Build & Push Docker Image to ACR'
+  dependsOn: Test
+  jobs:
+  - job: PushJob
+    displayName: 'Docker Build & Push'
+    pool:
+      vmImage: 'ubuntu-latest'        # ✅ added here
+    steps:
+    - task: Docker@2
+      displayName: 'Build and Push Image to ACR'
+      inputs:
+        containerRegistry: 'acr-conn'
+        repository: '$(imageRepository)'
+        command: buildAndPush
+        Dockerfile: Dockerfile
+        tags: |
+          $(imageTag)
+          latest
+
+# Stage 4: Deploy - Deploy application to Azure Kubernetes Service
+- stage: Deploy
+  displayName: 'Deploy to AKS'
+  dependsOn: Push
+  jobs:
+  - deployment: DeployJob
+    displayName: 'Deploy to AKS'
+    pool:
+      vmImage: 'ubuntu-latest'        # ✅ added here
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+
+          - task: KubernetesManifest@1
+            displayName: 'Deploy Kubernetes Manifests'
+            inputs:
+              action: deploy
+              kubernetesServiceConnection: 'aks-conn'
+              manifests: |
+                kubernetes/deployment.yaml
+                kubernetes/service.yaml
+              containers: '$(acrLoginServer)/$(imageRepository):$(imageTag)'
